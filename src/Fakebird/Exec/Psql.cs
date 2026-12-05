@@ -123,7 +123,8 @@ public sealed class BlockP : PStmt
         {
             foreach (var (match, handler) in Handlers)
             {
-                if (!match(e)) continue;
+                // a cancel ends the request: no handler catches it, not even WHEN ANY (as in Firebird)
+                if (e.IsCancel || !match(e)) continue;
                 // Firebird undoes the savepoints above the block's own: the failed statement or nested block,
                 // while the work of the statements that completed before it stays
                 if (e.UndoMark is { } undo) c.Tx.RollbackTo(undo);
@@ -213,6 +214,7 @@ public sealed class WhileP(XNode cond, PStmt body) : LoopP
     {
         while (true)
         {
+            c.Tx.Att.CheckCancel();
             c.Cache = null;
             if (!cond.IsTrue(c)) return Flow.Normal;
             if (Handle(c, body.Exec(c), out var r)) return r;
@@ -231,6 +233,7 @@ public sealed class ForSelectP(QueryNode query, Target[] into, int cursorStream,
         {
             for (var i = 0; i < rows.Count; i++)
             {
+                c.Tx.Att.CheckCancel();
                 var row = rows[i];
                 if (cursor != null) cursor.Pos = i;
                 for (var k = 0; k < into.Length; k++) into[k].Set(c, row[k]);

@@ -395,6 +395,31 @@ public sealed class Attachment
         SessionTimeZone = OriginalTimeZone = db.DefaultTimeZone ?? TimeZones.System;
     }
 
+    /// <summary>
+    /// Asks the client connection whether it cancelled the running request (an op_cancel with fb_cancel_raise
+    /// arrived while the request runs). Null in process: nothing can cancel there.
+    /// </summary>
+    internal Func<bool>? CancelRequested;
+    int _cancelTicks;
+
+    /// <summary>
+    /// A point where a request can be cancelled, called for each row a scan reads and each PSQL loop iteration:
+    /// every 16384 calls it asks the connection, so a cancel stops the request within a fraction of a millisecond
+    /// of work without a system call per row.
+    /// </summary>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void CheckCancel()
+    {
+        if ((++_cancelTicks & 0x3FFF) != 0) return;
+        PollCancel();
+    }
+
+    /// <summary>Raises isc_cancelled when the client cancelled the running request.</summary>
+    internal void PollCancel()
+    {
+        if (CancelRequested?.Invoke() == true) throw Err.Cancelled();
+    }
+
     public Transaction StartTransaction(bool snapshot = false, bool readOnly = false, bool wait = true)
     {
         var tx = new Transaction(this, snapshot, readOnly, wait);
@@ -517,14 +542,17 @@ public sealed class Transaction
         try
         {
             var deadline = LockTimeout > 0 ? DateTime.UtcNow.AddSeconds(LockTimeout) : DateTime.MaxValue;
+            // a client that can cancel the wait is asked every 100 ms
+            var slice = Att.CancelRequested != null ? TimeSpan.FromMilliseconds(100) : TimeSpan.FromSeconds(1);
             while (other.Active)
             {
                 var remaining = deadline - DateTime.UtcNow;
                 // a timed-out wait ends like a NOWAIT conflict
                 if (remaining <= TimeSpan.Zero) throw Err.UpdateConflict(other.Id);
                 Db.Waiters++;
-                try { Monitor.Wait(Db.Sync, remaining > TimeSpan.FromSeconds(1) ? TimeSpan.FromSeconds(1) : remaining); }
+                try { Monitor.Wait(Db.Sync, remaining > slice ? slice : remaining); }
                 finally { Db.Waiters--; }
+                if (other.Active) Att.PollCancel();
             }
         }
         finally

@@ -78,6 +78,19 @@ internal sealed class Xdr
         return v;
     }
 
+    /// <summary>
+    /// The client sent something that is not read yet, buffered or still on the socket. While an operation runs the
+    /// client waits for its response, so this can only be an op_cancel.
+    /// </summary>
+    public bool DataAvailable => _inPos < _inLen || _stream is System.Net.Sockets.NetworkStream { DataAvailable: true };
+
+    /// <summary>The next int32 without consuming it (waits for it like <see cref="ReadInt32"/>).</summary>
+    public int PeekInt32()
+    {
+        Fill(4);
+        return BinaryPrimitives.ReadInt32BigEndian(_in.AsSpan(_inPos));
+    }
+
     public int ReadOperation()
     {
         int op;

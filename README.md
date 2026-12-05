@@ -172,6 +172,11 @@ checked against a real Firebird 5 by the corpus (see "Checking against a real Fi
   conflict is reported like Firebird: deadlock / update conflicts with concurrent update. READ COMMITTED
   is Firebird 4+'s READ CONSISTENCY: a statement that waited for a concurrent writer that then commits is
   restarted instead of failing with an update conflict.
+* **Cancelling a running statement** (`FbCommand.Cancel()`, a cancelled `CancellationToken`): the statement
+  stops with isc_cancelled ("operation was cancelled", raised by the client as `OperationCanceledException`),
+  whether it is reading rows, looping in PSQL or waiting for a lock. Its work is undone and its transaction
+  goes on; no WHEN handler catches the cancel, not even WHEN ANY; a cancel with nothing running is ignored.
+  Not in the corpus (it needs two threads): `CancelTests` holds the cases, measured on Firebird 5.0.4.
 * **Errors** carry Firebird's status vectors: the same GDS codes and arguments (unique/FK/check/not-null
   violations, string truncation, conversion errors, update conflicts, user exceptions, "unsuccessful
   metadata update / CREATE TABLE T failed / ..."), `At line L, column C` positions, and PSQL stack
@@ -292,6 +297,9 @@ the services API (backup/restore), external tables/functions, WHERE CURRENT OF, 
   the fetch, like Firebird: an error discards the rows of its fetch batch; WHERE conditions that depend on no table, such as an uncorrelated
   singleton subquery, fail at execute, also like Firebird).
 * NO ACTION foreign keys are verified at the end of each statement.
+* A cancel (op_cancel) is noticed every 16384 rows read or PSQL loop iterations, and every 100 ms of a lock
+  wait. `fb_cancel_abort` (Firebird ends the attachment) closes the connection; FirebirdClient never sends
+  it.
 * Connections talk UTF8 (`Charset=UTF8`) or NONE; other connection character sets are refused. A NONE
   connection exchanges the bytes of ASCII/ISO8859_1/WIN1252 text untransliterated, as Firebird does (a binary
   blob moved into a WIN1252 text blob reads back as its original bytes there). Text is kept as Unicode: a NONE value is not its raw bytes (comparing it with WIN1252 text compares

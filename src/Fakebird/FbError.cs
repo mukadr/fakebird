@@ -36,6 +36,9 @@ public sealed class FbError : Exception
         SqlState = sqlState;
     }
 
+    /// <summary>The client cancelled the request (<see cref="Err.Cancelled"/>): PSQL handlers let it through.</summary>
+    public bool IsCancel => GdsCode == Err.isc_cancelled;
+
     public bool HasCode(int code)
     {
         foreach (var a in Status)
@@ -135,6 +138,17 @@ internal static class Err
     public const int isc_numeric_out_of_range = 335544916;
     public const int isc_trunc_limits = 335545033;
     public const int isc_idx_key_value = 335545072;
+    public const int isc_cancelled = 335544794;
+
+    /// <summary>
+    /// The client cancelled the running request (op_cancel with fb_cancel_raise). Like Firebird's, it carries no PSQL
+    /// stack trace and no WHEN handler catches it (<see cref="FbError.IsCancel"/>).
+    /// </summary>
+    public static FbError Cancelled()
+    {
+        var e = new StatusBuilder().Gds(isc_cancelled).Build("HY008");
+        return new FbError(e.Status, e.SqlState) { TraceDone = true };
+    }
 
     public static FbError Random(string message, string sqlState = "HY000")
         => new StatusBuilder().Gds(isc_random).Str(message).Build(sqlState);

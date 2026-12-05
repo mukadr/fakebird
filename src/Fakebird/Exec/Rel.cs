@@ -92,9 +92,11 @@ public sealed class TableScanRel : RelNode
         public override bool Next()
         {
             var tx = c.Tx;
+            var att = tx.Att;
             var gtt = n.Table.IsGtt;
             while (_i < _count)
             {
+                att.CheckCancel();
                 var slot = _rows[_i++];
                 if (gtt && slot.Attachment != tx.Att.Id) continue;
                 var d = slot.Visible(tx);
@@ -117,6 +119,7 @@ public sealed class ListCursor(Ctx c, int stream, List<Value[]> rows, XNode? fil
     {
         while (_i < rows.Count)
         {
+            c.Tx.Att.CheckCancel();
             c.Rows[stream] = rows[_i++];
             if (filter != null && !filter.IsTrue(c)) continue;
             return true;

@@ -228,14 +228,47 @@ internal sealed class Connection
                 Response();
                 return true;
             case Op.Cancel:
-                _xdr.ReadInt32();
-                return true; // no response
+                // no response; nothing runs, so a raise has nothing to stop (Firebird ignores it too)
+                return ApplyCancel(_xdr.ReadInt32()) != CancelKind.Abort;
             default:
                 // Unknown operation: the stream position is unknown, so fail loudly and drop the connection.
                 Response(error: Err.Unsupported($"wire operation {op}"));
                 _xdr.Flush();
                 return false;
         }
+    }
+
+    // ======================================================================== cancel
+
+    /// <summary>fb_cancel_* kinds of op_cancel.</summary>
+    enum CancelKind { Disable = 1, Enable = 2, Raise = 3, Abort = 4 }
+
+    /// <summary>fb_cancel_disable is in effect: raises are ignored until fb_cancel_enable.</summary>
+    bool _cancelDisabled;
+
+    CancelKind ApplyCancel(int kind)
+    {
+        var k = (CancelKind)kind;
+        if (k == CancelKind.Disable) _cancelDisabled = true;
+        else if (k == CancelKind.Enable) _cancelDisabled = false;
+        return k;
+    }
+
+    /// <summary>
+    /// Asked by the running request (<see cref="Attachment.CancelRequested"/>): the client sends op_cancel on this
+    /// socket while it waits for the response, so an op waiting to be read during the request is that cancel.
+    /// fb_cancel_abort ends the connection, like Firebird ending the attachment.
+    /// </summary>
+    bool CancelRequested()
+    {
+        if (!_xdr.DataAvailable || _xdr.PeekInt32() != Op.Cancel) return false;
+        _xdr.ReadInt32();
+        return ApplyCancel(_xdr.ReadInt32()) switch
+        {
+            CancelKind.Raise => !_cancelDisabled,
+            CancelKind.Abort => throw new IOException("Fakebird: the client aborted the attachment (fb_cancel_abort)"),
+            _ => false
+        };
     }
 
     /// <summary>Runs an op body; FbErrors become error responses.</summary>
@@ -272,7 +305,7 @@ internal sealed class Connection
                 if (tx.Active || tx.EndedByRestore) _restoredTxs.Add(h);
             lock (_att!.Db.Sync) _att.Detach();
             var db = _entry.Database;
-            lock (db.Sync) _att = new Attachment(db) { User = _att.User, Role = _att.Role };
+            lock (db.Sync) _att = new Attachment(db) { User = _att.User, Role = _att.Role, CancelRequested = CancelRequested };
             _db = db;
             _generation = _entry.Generation;
             _txs.Clear();
@@ -364,7 +397,12 @@ internal sealed class Connection
             _restoredTxs.Clear();
             _db = entry.Database;
             lock (_db.Sync)
-                _att = new Attachment(_db) { User = (user ?? "SYSDBA").ToUpperInvariant(), Role = role?.ToUpperInvariant() ?? "NONE" };
+                _att = new Attachment(_db)
+                {
+                    User = (user ?? "SYSDBA").ToUpperInvariant(),
+                    Role = role?.ToUpperInvariant() ?? "NONE",
+                    CancelRequested = CancelRequested
+                };
             Response(0);
         });
     }
