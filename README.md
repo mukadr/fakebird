@@ -177,6 +177,10 @@ checked against a real Firebird 5 by the corpus (see "Checking against a real Fi
   whether it is reading rows, looping in PSQL or waiting for a lock. Its work is undone and its transaction
   goes on; no WHEN handler catches the cancel, not even WHEN ANY; a cancel with nothing running is ignored.
   Not in the corpus (it needs two threads): `CancelTests` holds the cases, measured on Firebird 5.0.4.
+* **Connections served while a statement runs**: a long statement on one connection does not hold up the
+  others. Their queries, commits and new attachments are answered at once, two long statements take turns,
+  and the running statement still reads the data committed when it started (READ CONSISTENCY), whatever the
+  others commit meanwhile. `ConcurrencyTests` holds the cases, measured on Firebird 5.0.4.
 * **Errors** carry Firebird's status vectors: the same GDS codes and arguments (unique/FK/check/not-null
   violations, string truncation, conversion errors, update conflicts, user exceptions, "unsuccessful
   metadata update / CREATE TABLE T failed / ..."), `At line L, column C` positions, and PSQL stack
@@ -300,6 +304,12 @@ the services API (backup/restore), external tables/functions, WHERE CURRENT OF, 
 * A cancel (op_cancel) is noticed every 16384 rows read or PSQL loop iterations, and every 100 ms of a lock
   wait. `fb_cancel_abort` (Firebird ends the attachment) closes the connection; FirebirdClient never sends
   it.
+* One statement runs at a time per database: a running statement lets the other connections in every
+  16384 rows read or PSQL loop iterations (the points where it notices a cancel), so they wait a fraction of
+  a millisecond of its work, not for its end. A statement that runs long between those points (a big sort,
+  say) still holds them up.
+* DDL fails with `object ... is in use` while a statement of another connection runs, whatever objects the
+  statement uses; Firebird 5 refuses only DDL on an object the statement uses (`object TABLE "T" is in use`).
 * Connections talk UTF8 (`Charset=UTF8`) or NONE; other connection character sets are refused. A NONE
   connection exchanges the bytes of ASCII/ISO8859_1/WIN1252 text untransliterated, as Firebird does (a binary
   blob moved into a WIN1252 text blob reads back as its original bytes there). Text is kept as Unicode: a NONE value is not its raw bytes (comparing it with WIN1252 text compares

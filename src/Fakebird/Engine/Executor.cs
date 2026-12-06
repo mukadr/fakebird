@@ -73,6 +73,7 @@ public static class Executor
         c.Params = parameters;
         var mark = tx.Mark;
         db.ExecDepth++;
+        tx.Att.ExecDepth++;
         try
         {
             var r = p.Execute(c);
@@ -88,6 +89,7 @@ public static class Executor
         finally
         {
             db.ExecDepth--;
+            tx.Att.ExecDepth--;
         }
     }
 

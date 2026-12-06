@@ -120,7 +120,7 @@ public static partial class ScriptRunner
                 if (ClientCommand().IsMatch(bare)) continue;
                 if (bare.ToUpperInvariant() is "COMMIT" or "COMMIT WORK" or "ROLLBACK" or "ROLLBACK WORK") continue;
                 count++;
-                lock (db.Sync)
+                using (db.Lock())
                 {
                     var tx = att.StartTransaction();
                     try
@@ -138,7 +138,7 @@ public static partial class ScriptRunner
         }
         finally
         {
-            lock (db.Sync) att.Detach();
+            using (db.Lock()) att.Detach();
         }
         return count;
     }
@@ -154,7 +154,7 @@ public static partial class ScriptRunner
                 if (ClientCommand().IsMatch(bare)) continue;
                 var upper = bare.ToUpperInvariant();
                 if (upper is "COMMIT" or "COMMIT WORK" or "ROLLBACK" or "ROLLBACK WORK") continue;
-                lock (db.Sync)
+                using (db.Lock())
                 {
                     var tx = att.StartTransaction();
                     try
@@ -172,13 +172,13 @@ public static partial class ScriptRunner
         }
         finally
         {
-            lock (db.Sync) att.Detach();
+            using (db.Lock()) att.Detach();
         }
     }
 
     public static List<object?[]> Execute(Database db, string sql, object?[] args)
     {
-        lock (db.Sync)
+        using (db.Lock())
         {
             var att = new Attachment(db);
             var tx = att.StartTransaction();

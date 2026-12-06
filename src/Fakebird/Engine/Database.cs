@@ -3,7 +3,10 @@ using Fakebird.Types;
 
 namespace Fakebird.Engine;
 
-/// <summary>An in-memory database: catalog + data. All access must hold <see cref="Sync"/>.</summary>
+/// <summary>
+/// An in-memory database: catalog + data. All access must hold <see cref="Sync"/>, taken with <see cref="Lock"/>: a
+/// running statement hands it over to the connections waiting for it (<see cref="YieldIfContended"/>).
+/// </summary>
 public sealed partial class Database
 {
     public string Name { get; internal set; }
@@ -28,6 +31,7 @@ public sealed partial class Database
     /// <summary>System name generators (Firebird's RDB$CONSTRAINT_NAME, RDB$INDEX_NAME, RDB$GENERATOR_NAME).</summary>
     internal int ConstraintNameCounter, IndexNameCounter, GeneratorNameCounter, CheckTriggerCounter;
     internal int ExceptionCounter;
+    /// <summary>Statements running, of every attachment (an attachment's own: <see cref="Attachment.ExecDepth"/>).</summary>
     internal int ExecDepth;
     /// <summary>Transactions waiting (<see cref="Transaction.WaitFor"/>) for another to end: only then does ending
     /// one wake the waiters.</summary>
@@ -37,6 +41,68 @@ public sealed partial class Database
     {
         if (Waiters > 0) Monitor.PulseAll(Sync);
     }
+
+    /// <summary>Threads waiting to take <see cref="Sync"/> through <see cref="Lock"/>, and those handing it over.</summary>
+    int _contenders;
+    /// <summary>Statements handing <see cref="Sync"/> over (<see cref="YieldIfContended"/>), waiting to take it back.</summary>
+    int _yielders;
+    /// <summary>Turns at <see cref="Sync"/>: a thread took it with <see cref="Lock"/>, or took it back after handing it
+    /// over. A handover ends when another thread has had a turn.</summary>
+    long _turns;
+
+    /// <summary>Takes <see cref="Sync"/> (<c>using (db.Lock())</c>), counted so a running statement hands it over.</summary>
+    public LockScope Lock()
+    {
+        Interlocked.Increment(ref _contenders);
+        Monitor.Enter(Sync);
+        Interlocked.Decrement(ref _contenders);
+        _turns++;
+        return new LockScope(this);
+    }
+
+    public readonly struct LockScope(Database db) : IDisposable
+    {
+        public void Dispose()
+        {
+            // a statement that handed the database over takes it back as soon as it is free
+            if (db._yielders > 0) Monitor.PulseAll(db.Sync);
+            Monitor.Exit(db.Sync);
+        }
+    }
+
+    /// <summary>
+    /// Called by a running statement at the points where it can be cancelled: when another thread waits for the
+    /// database, the statement lets it in (a query, a commit, an attach of another connection) and goes on after it,
+    /// as on a real server, where one long statement does not hold up the other connections; two long statements
+    /// take turns. Everything a statement keeps across this point stays valid: scans read the row list they started
+    /// with, index lookups a copy of the slots, commits keep the row versions a running statement reads
+    /// (<see cref="HasReaderOtherThan"/>), dead rows are not compacted while a statement runs, and DDL is refused
+    /// while a statement of another attachment runs (<see cref="Ddl.Execute"/>).
+    /// </summary>
+    internal void YieldIfContended()
+    {
+        if (Volatile.Read(ref _contenders) == 0) return;
+        var turns = _turns;
+        // another statement waiting for its turn back gets it now
+        if (_yielders > 0) Monitor.PulseAll(Sync);
+        // counted as a contender, so a statement that took over hands the database back the same way
+        Interlocked.Increment(ref _contenders);
+        _yielders++;
+        try
+        {
+            // Monitor.Wait releases the lock however deeply it is held; the thread that takes it pulses this one
+            // when it lets go (LockScope.Dispose, or its own handover). The timeout only bounds a missed pulse.
+            for (var i = 0; _turns == turns && i < 50; i++) Monitor.Wait(Sync, 20);
+        }
+        finally
+        {
+            _yielders--;
+            Interlocked.Decrement(ref _contenders);
+            // a turn of its own: another statement handing the database over to this one waits for it
+            _turns++;
+        }
+    }
+
     /// <summary>
     /// Table definitions, constraints, domains and views are still <see cref="Origin"/>'s objects
     /// (<see cref="FromSnapshot"/>): <see cref="EnsureCatalogOwned"/> copies them before DDL changes any.
@@ -82,9 +148,14 @@ public sealed partial class Database
     internal Constraint GetConstraint(string name) => Constraints[name];
     internal Index GetIndex(string name) => Indexes[name];
 
-    internal bool HasActiveSnapshotOtherThan(Transaction tx)
+    /// <summary>
+    /// Another transaction may still read an older version of a row: a snapshot, or a READ COMMITTED one running a
+    /// statement (it reads the data committed when the statement started, and lets others commit while it runs).
+    /// </summary>
+    internal bool HasReaderOtherThan(Transaction tx)
     {
-        foreach (var t in ActiveTransactions) if (t.Snapshot && t != tx) return true;
+        foreach (var t in ActiveTransactions)
+            if (t != tx && (t.Snapshot || t.StatementSeq != null)) return true;
         return false;
     }
 
@@ -116,7 +187,7 @@ public sealed partial class Database
     /// </summary>
     public Database Snapshot()
     {
-        lock (Sync)
+        using (Lock())
         {
             var d = Freeze();
             LastSnapshot = d;
@@ -127,7 +198,7 @@ public sealed partial class Database
     /// <summary><see cref="Snapshot"/> without remembering it as <see cref="LastSnapshot"/> (backups).</summary>
     internal Database Freeze()
     {
-        lock (Sync)
+        using (Lock())
         {
             // a clone whose catalog is still its origin's (no DDL): the snapshot shares the definitions, and the RDB$
             // rows built from them, instead of copying the whole catalog; Restore can reset clones of the origin to it
@@ -366,7 +437,7 @@ public sealed partial class Database
         }
     }
 
-    /// <summary>Physically removes dead slots. Only called when no statement is running.</summary>
+    /// <summary>Physically removes dead slots. Only when no statement is running: one may be scanning the list.</summary>
     internal void CompactIfNeeded(Table t)
     {
         if (t.Shared || t.DeadRows < 64 || t.DeadRows * 2 < t.Rows.Count || ExecDepth > 0) return;
@@ -411,8 +482,12 @@ public sealed class Attachment
     internal void CheckCancel()
     {
         if ((++_cancelTicks & 0x3FFF) != 0) return;
+        Db.YieldIfContended();
         PollCancel();
     }
+
+    /// <summary>Statements of this attachment running (nested ones included).</summary>
+    internal int ExecDepth;
 
     /// <summary>Raises isc_cancelled when the client cancelled the running request.</summary>
     internal void PollCancel()
@@ -436,7 +511,8 @@ public sealed class Attachment
         foreach (var t in Db.Tables.Values)
         {
             if (!t.IsGtt) continue;
-            t.Rows.RemoveAll(s => s.Attachment == Id);
+            // a new list: a statement of another attachment may be scanning the old one
+            t.Rows = t.Rows.FindAll(s => s.Attachment != Id);
             foreach (var ix in t.Indexes) Db.Indexes[ix].Rebuild(t.Rows);
         }
     }
@@ -634,14 +710,14 @@ public sealed class Transaction
 
     public void Commit(bool retaining = false)
     {
-        lock (Db.Sync) CommitCore(retaining);
+        using (Db.Lock()) CommitCore(retaining);
     }
 
     void CommitCore(bool retaining)
     {
         if (!Active) throw Err.Random("transaction is not active");
         var seq = ++Db.CommitSeq;
-        var keepOld = Db.HasActiveSnapshotOtherThan(this);
+        var keepOld = Db.HasReaderOtherThan(this);
         foreach (var u in Undo)
         {
             var s = u.Slot;
@@ -676,7 +752,7 @@ public sealed class Transaction
 
     public void Rollback(bool retaining = false)
     {
-        lock (Db.Sync) RollbackCore(retaining);
+        using (Db.Lock()) RollbackCore(retaining);
     }
 
     void RollbackCore(bool retaining)
@@ -699,7 +775,7 @@ public sealed class Transaction
         foreach (var t in GttTouched)
         {
             if (t.GttPreserveRows) continue;
-            t.Rows.RemoveAll(s => s.Attachment == Att.Id);
+            t.Rows = t.Rows.FindAll(s => s.Attachment != Att.Id); // a new list, as in Attachment.Detach
             foreach (var ix in t.Indexes) Db.Indexes[ix].Rebuild(t.Rows);
         }
         GttTouched = null;

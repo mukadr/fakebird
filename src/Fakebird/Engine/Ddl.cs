@@ -10,15 +10,25 @@ public static class Ddl
 {
     public static void Execute(Database db, Stmt stmt, Ctx c)
     {
-        db.EnsureCatalogOwned();
         try
         {
+            // a statement of another attachment is running (it let this one in, or waits for a lock): it holds
+            // tables, plans and routines the change would alter under it
+            if (db.ExecDepth > c.Tx.Att.ExecDepth) throw InUse(stmt);
+            db.EnsureCatalogOwned();
             Run(db, stmt, c);
         }
         catch (FbError e) when (!e.AtCommit && FailedCode(stmt) is var (code, name) && code != 0)
         {
             throw Wrap(e, code, name);
         }
+    }
+
+    /// <summary>Firebird's "object ... is in use", naming the object the statement changes.</summary>
+    static FbError InUse(Stmt stmt)
+    {
+        var (_, name) = FailedCode(stmt);
+        return new StatusBuilder().Gds(FbMessages.obj_in_use).Str(name ?? "DATABASE").Build();
     }
 
     /// <summary>Firebird reports DDL errors as "unsuccessful metadata update / CREATE TABLE T failed / cause".</summary>

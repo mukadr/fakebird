@@ -213,7 +213,7 @@ public sealed class FakebirdServer : IDisposable, IAsyncDisposable
         DbEntry? live;
         lock (_dbs) _dbs.TryGetValue(name, out live);
         if (live?.Database is { } current)
-            lock (current.Sync)
+            using (current.Lock())
                 if (current.ResetTo(snapshot.Frozen))
                 {
                     // the connections re-attach as to a new instance (see Connection.Db)

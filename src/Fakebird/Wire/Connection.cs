@@ -105,7 +105,7 @@ internal sealed class Connection
     void Cleanup()
     {
         if (_att == null) return;
-        lock (_att.Db.Sync) _att.Detach();
+        using (_att.Db.Lock()) _att.Detach();
         _att = null;
     }
 
@@ -303,9 +303,9 @@ internal sealed class Connection
         {
             foreach (var (h, tx) in _txs)
                 if (tx.Active || tx.EndedByRestore) _restoredTxs.Add(h);
-            lock (_att!.Db.Sync) _att.Detach();
+            using (_att!.Db.Lock()) _att.Detach();
             var db = _entry.Database;
-            lock (db.Sync) _att = new Attachment(db) { User = _att.User, Role = _att.Role, CancelRequested = CancelRequested };
+            using (db.Lock()) _att = new Attachment(db) { User = _att.User, Role = _att.Role, CancelRequested = CancelRequested };
             _db = db;
             _generation = _entry.Generation;
             _txs.Clear();
@@ -396,7 +396,7 @@ internal sealed class Connection
             _generation = entry.Generation;
             _restoredTxs.Clear();
             _db = entry.Database;
-            lock (_db.Sync)
+            using (_db.Lock())
                 _att = new Attachment(_db)
                 {
                     User = (user ?? "SYSDBA").ToUpperInvariant(),
@@ -505,7 +505,7 @@ internal sealed class Connection
                 }
             }
             Transaction tx;
-            lock (db.Sync) tx = _att!.StartTransaction(snapshot, readOnly, wait);
+            using (db.Lock()) tx = _att!.StartTransaction(snapshot, readOnly, wait);
             tx.LockTimeout = lockTimeout;
             tx.Consistency = consistency;
             var h = NewHandle();
@@ -544,7 +544,7 @@ internal sealed class Connection
                 return;
             }
             var tx = Tx(h);
-            lock (db.Sync)
+            using (db.Lock())
             {
                 if (commit) tx.Commit(retain);
                 else tx.Rollback(retain);
@@ -624,7 +624,7 @@ internal sealed class Connection
             Prepared p;
             try
             {
-                lock (db.Sync) p = Executor.Prepare(db, sql);
+                using (db.Lock()) p = Executor.Prepare(db, sql);
             }
             catch (FbError e) when (_server.Logging)
             {
@@ -810,7 +810,7 @@ internal sealed class Connection
                 var db = Db();
                 s = Stmt(sh);
                 var tx = Tx(txh);
-                lock (db.Sync)
+                using (db.Lock())
                 {
                     var p = Current(s, db);
                     var pars = BindParams(p, rawParams ?? [], descs, tx);
@@ -877,7 +877,7 @@ internal sealed class Connection
         Guard(() =>
         {
             var db = Db();
-            lock (db.Sync)
+            using (db.Lock())
             {
                 var p = Executor.Prepare(db, sql);
                 if (p.ParamTypes.Length > 0) throw Err.Random("EXECUTE IMMEDIATE does not accept parameters");

@@ -2,9 +2,46 @@ using FirebirdSql.Data.FirebirdClient;
 
 namespace Fakebird.Tests;
 
+/// <summary>
+/// Many connections to one database. While a statement runs on one, the others are served at once and the running
+/// statement still reads the data committed when it started: those cases were measured against Firebird 5.0.4
+/// first, except where a test says Fakebird differs.
+/// </summary>
 [Collection("server")]
 public class ConcurrencyTests(ServerFixture fx)
 {
+    /// <summary>A broken handover fails on this timeout instead of hanging.</summary>
+    static readonly TimeSpan Limit = TimeSpan.FromSeconds(30);
+
+    const string Schema = """
+        create table t (i integer);
+        create table u (i integer);
+        create global temporary table g (i integer) on commit delete rows;
+        set term ^ ;
+        execute block as declare i integer = 0; begin while (i < 300) do begin insert into t values (:i); i = i + 1; end end^
+        execute block as declare i integer = 0; begin while (i < 10) do begin insert into u values (:i); i = i + 1; end end^
+        set term ; ^
+        """;
+
+    /// <summary>270 million rows: about 25 s on Fakebird, cancelled by the tests long before.</summary>
+    const string Heavy = "select count(*) from t a, t b, t c, u d";
+
+    static async Task<FbConnection> OpenAsync(FbConnection like)
+    {
+        var cn = new FbConnection(like.ConnectionString);
+        await cn.OpenAsync();
+        return cn;
+    }
+
+    /// <summary>Runs the command in the background; the task ends with its result or its exception.</summary>
+    static Task<object?> Start(FbCommand cmd) => Task.Run<object?>(() => cmd.ExecuteScalar());
+
+    static async Task Cancel(FbCommand cmd, Task<object?> running)
+    {
+        cmd.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => running.WaitAsync(Limit));
+    }
+
     [Fact]
     public async Task ParallelClientsOnOneDatabase()
     {
@@ -82,5 +119,121 @@ public class ConcurrencyTests(ServerFixture fx)
         await tcn.OpenAsync();
         await using var tc = new FbCommand("select count(*) from item", tcn);
         Assert.Equal(2L, await tc.ExecuteScalarAsync());
+    }
+
+    [Fact]
+    public async Task OtherConnectionsAreServedWhileAStatementRuns()
+    {
+        await using var a = fx.NewDatabase(Schema);
+        await using var open = await OpenAsync(a); // open before the statement starts
+        await using var heavy = new FbCommand(Heavy, a);
+        var running = Start(heavy);
+        await Task.Delay(300);
+
+        await using (var cmd = new FbCommand("select count(*) from u", open))
+            Assert.Equal(10L, await cmd.ExecuteScalarAsync().WaitAsync(Limit));
+        await using (var opened = await OpenAsync(a).WaitAsync(Limit))
+        await using (var cmd = new FbCommand("select count(*) from u", opened))
+            Assert.Equal(10L, await cmd.ExecuteScalarAsync().WaitAsync(Limit));
+        Assert.False(running.IsCompleted, "the long statement ended before the other connections were served");
+
+        await Cancel(heavy, running);
+    }
+
+    [Fact]
+    public async Task ARunningStatementReadsTheDataCommittedWhenItStarted()
+    {
+        await using var a = fx.NewDatabase(Schema);
+        await using var b = await OpenAsync(a);
+        // a loop of about two seconds, then the read: the other connection commits in between
+        await using var block = new FbCommand("""
+            execute block returns (n integer, s integer) as declare i integer = 0;
+            begin
+              while (i < 20000000) do i = i + 1;
+              select count(*), sum(i) from u into :n, :s;
+              suspend;
+            end
+            """, a);
+        var running = Task.Run(async () =>
+        {
+            await using var r = await block.ExecuteReaderAsync();
+            Assert.True(await r.ReadAsync());
+            return (N: r.GetInt32(0), S: r.GetInt32(1));
+        });
+        await Task.Delay(300);
+
+        foreach (var sql in new[] { "update u set i = i + 1000 where i < 5", "delete from u where i >= 5", "insert into u values (100)" })
+        {
+            await using var cmd = new FbCommand(sql, b);
+            await cmd.ExecuteNonQueryAsync().WaitAsync(Limit);
+        }
+        Assert.False(running.IsCompleted, "the statement ended before the other connection committed");
+
+        Assert.Equal((10, 45), await running.WaitAsync(Limit));
+        await using var after = new FbCommand("select count(*), sum(i) from u", b);
+        await using var rows = await after.ExecuteReaderAsync();
+        Assert.True(await rows.ReadAsync());
+        Assert.Equal((1L, 100L), (rows.GetInt64(0), rows.GetInt64(1))); // the delete took the updated rows too
+    }
+
+    [Fact]
+    public async Task TwoLongStatementsTakeTurns()
+    {
+        await using var a = fx.NewDatabase(Schema);
+        await using var b = await OpenAsync(a);
+        const string Count = "select count(*) from t a, t b, t c"; // 27 million rows
+        await using var ca = new FbCommand(Count, a);
+        await using var cb = new FbCommand(Count, b);
+        var results = await Task.WhenAll(Start(ca), Start(cb)).WaitAsync(Limit);
+        Assert.Equal([27_000_000L, 27_000_000L], results);
+    }
+
+    [Fact]
+    public async Task AGlobalTemporaryTableBeingScannedSurvivesAnotherConnectionsCommit()
+    {
+        await using var a = fx.NewDatabase(Schema);
+        await using var b = await OpenAsync(a);
+        await using var tx = await a.BeginTransactionAsync();
+        await using (var fill = new FbCommand("insert into g select i from t", a, tx))
+            await fill.ExecuteNonQueryAsync();
+        await using var count = new FbCommand("select count(*) from g a, g b, g c", a, tx);
+        var running = Start(count);
+        await Task.Delay(300);
+
+        // the commit drops b's rows of the table a is scanning
+        for (var i = 0; i < 5; i++)
+        {
+            await using var btx = await b.BeginTransactionAsync();
+            await using var insert = new FbCommand("insert into g values (1)", b, btx);
+            await insert.ExecuteNonQueryAsync().WaitAsync(Limit);
+            await btx.CommitAsync().WaitAsync(Limit);
+        }
+
+        Assert.Equal(27_000_000L, await running.WaitAsync(Limit));
+        await tx.CommitAsync();
+    }
+
+    /// <summary>
+    /// Fakebird differs here: Firebird 5 refuses only DDL on an object the running statement uses (object TABLE "T"
+    /// is in use), and lets the rest through; Fakebird refuses any until the statement ends.
+    /// </summary>
+    [Fact]
+    public async Task DdlIsRefusedWhileAnotherConnectionsStatementRuns()
+    {
+        await using var a = fx.NewDatabase(Schema);
+        await using var b = await OpenAsync(a);
+        await using var heavy = new FbCommand(Heavy, a);
+        var running = Start(heavy);
+        await Task.Delay(300);
+
+        await using (var ddl = new FbCommand("create table x (i integer)", b))
+        {
+            var e = await Assert.ThrowsAsync<FbException>(() => ddl.ExecuteNonQueryAsync().WaitAsync(Limit));
+            Assert.Contains("object X is in use", e.Message);
+        }
+
+        await Cancel(heavy, running);
+        await using (var ddl = new FbCommand("create table x (i integer)", b))
+            await ddl.ExecuteNonQueryAsync();
     }
 }
