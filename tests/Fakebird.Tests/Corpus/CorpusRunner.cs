@@ -62,8 +62,9 @@ public sealed partial class CorpusFile
             var m = Directive().Match(lines[i].Trim());
             if (!m.Success)
             {
-                if (section == "setup") setup.AppendLine(lines[i]);
-                else if (section is "case" or "ddl") body.AppendLine(lines[i]);
+                // '\n', not AppendLine: on Windows it would put a CR into string literals that span lines
+                if (section == "setup") setup.Append(lines[i]).Append('\n');
+                else if (section is "case" or "ddl") body.Append(lines[i]).Append('\n');
                 continue;
             }
             Flush();
