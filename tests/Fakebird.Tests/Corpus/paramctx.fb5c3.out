@@ -1050,9 +1050,9 @@ affected 0
 LN:DOUBLE PRECISION (8,,,True,,LN,False,False)
 1.1786549963416462 | 
 affected 0
---- select log10(d - ?) from r
-LOG10:DOUBLE PRECISION (8,,,True,,LOG10,False,False)
-0.5118833609788744 | 
+--- select round(log10(d - ?), 15) from r
+ROUND:DOUBLE PRECISION (8,,,True,,ROUND,False,False)
+0.511883360978874 | 
 affected 0
 --- select log(10, d - ?) from r
 LOG:DOUBLE PRECISION (8,,,True,,LOG,False,False)

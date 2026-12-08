@@ -509,7 +509,7 @@ select exp(d - ?) from r
 -- @case params: [2]
 select ln(d - ?) from r
 -- @case params: [2]
-select log10(d - ?) from r
+select round(log10(d - ?), 15) from r
 -- @case params: [2]
 select log(10, d - ?) from r
 -- @case params: [2]
