@@ -337,9 +337,9 @@ public sealed class SimpleCaseNode : XNode
             foreach (var (w, t) in Whens)
             {
                 var x = w.Eval(c);
-                if (!x.IsNull && Conv.Compare(v, x, Collation) == 0) return Coercion.ToType(t.Eval(c), Type);
+                if (!x.IsNull && Conv.Compare(v, x, Collation) == 0) return Coercion.ToType(t.Eval(c), Type, padChar: false);
             }
-        return Else == null ? Value.Null : Coercion.ToType(Else.Eval(c), Type);
+        return Else == null ? Value.Null : Coercion.ToType(Else.Eval(c), Type, padChar: false);
     }
 }
 
@@ -446,12 +446,23 @@ public sealed class CtxFuncNode : XNode
 
 public static class Coercion
 {
-    /// <summary>Converts a value to the static type of an expression if the representation differs.</summary>
-    public static Value ToType(in Value v, SqlType t)
+    /// <summary>
+    /// Converts a value to the static type of an expression if the representation differs. A value of type CHAR(n)
+    /// holds n characters, blank padded, like Firebird's (a UNION, CASE, COALESCE or IIF merging shorter strings);
+    /// <paramref name="padChar"/> false keeps the value's own length (DECODE and simple CASE, which Firebird
+    /// doesn't pad).
+    /// </summary>
+    public static Value ToType(in Value v, SqlType t, bool padChar = true)
     {
         if (v.IsNull) return v;
         switch (t.Kind)
         {
+            case TypeKind.Char when padChar && t.Charset != Charset.Octets && v.Tag == VTag.String:
+            {
+                if (Charsets.IsNarrow(t.Charset)) Charsets.Check(v.AsString, t.Charset);
+                var len = Conv.CharLength(v.AsString);
+                return len < t.Length ? Value.Str(v.AsString + new string(' ', t.Length - len)) : v;
+            }
             case TypeKind.SmallInt:
             case TypeKind.Integer:
             case TypeKind.BigInt:

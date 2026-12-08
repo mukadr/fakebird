@@ -1027,7 +1027,7 @@ public static class Builtins
             if (v.IsNull) return Value.Null;
             if (best.IsNull || (max ? Conv.Compare(v, best, f.Type.Collation) > 0 : Conv.Compare(v, best, f.Type.Collation) < 0)) best = v;
         }
-        var result = Coercion.ToType(best, f.Type);
+        var result = Coercion.ToType(best, f.Type, padChar: false); // the runtime descriptor below decides the length
         if (f.Type.IsString && result.Tag == VTag.String)
         {
             // evlMaxMinValue redoes makeFromList on the runtime descriptors: a multibyte literal's descriptor holds

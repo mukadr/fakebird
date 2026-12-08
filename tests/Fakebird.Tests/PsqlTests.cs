@@ -226,7 +226,8 @@ public class PsqlTests(ServerFixture fx)
               suspend;
             end
             """));
-        Assert.Equal("ann,bob,cid", Scalar(cn, """
+        // IIF(..., '', ',') is CHAR(1): its '' is a blank, as in Firebird
+        Assert.Equal(" ann,bob,cid", Scalar(cn, """
             execute block returns (s varchar(100)) as
             declare o varchar(20);
             begin

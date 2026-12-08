@@ -1,0 +1,94 @@
+--- insert into classificacao (cod_classificacao, cod_tipoclassificacao, descricaoclasse, descricao) select 1, 2, 'SEGMENTO', 'LENTES TESTE' from rdb$database union all select 2, 2, 'SEGMENTO', 'BAZAR TESTE' from rdb$database union all select 3, 2, 'SEGMENTO', 'RELOGIOS TESTE' from rdb$database union all select 4, 2, 'MARCA', 'MARCA TESTE' from rdb$database
+affected 4
+--- select cod_classificacao, '[' || descricaoclasse || ']' as classe, '[' || descricao || ']' as d, char_length(descricao) as n from classificacao order by 1
+COD_CLASSIFICACAO:INTEGER (4,,,False,CLASSIFICACAO,COD_CLASSIFICACAO,True,False)
+CLASSE:VARCHAR (32,,,True,,CONCATENATION,False,False)
+D:VARCHAR (102,,,True,,CONCATENATION,False,False)
+N:INTEGER (4,,,True,,CHAR_LENGTH,False,False)
+1 | [SEGMENTO] | [LENTES TESTE  ] | 14 | 
+2 | [SEGMENTO] | [BAZAR TESTE   ] | 14 | 
+3 | [SEGMENTO] | [RELOGIOS TESTE] | 14 | 
+4 | [MARCA   ] | [MARCA TESTE   ] | 14 | 
+affected 0
+--- select x, char_length(x) as n, '[' || x || ']' as b from (select 'AB' as x from rdb$database union all select 'ABCD' from rdb$database)
+X:CHAR (4,,,False,,,False,False)
+N:INTEGER (4,,,False,,CHAR_LENGTH,False,False)
+B:VARCHAR (6,,,False,,CONCATENATION,False,False)
+AB   | 4 | [AB  ] | 
+ABCD | 4 | [ABCD] | 
+affected 0
+--- select x, char_length(x) as n from (select 'AB' as x from rdb$database union select 'ABCD' from rdb$database union select 'AB  ' from rdb$database) order by 1
+X:CHAR (4,,,False,,,False,False)
+N:INTEGER (4,,,False,,CHAR_LENGTH,False,False)
+AB   | 4 | 
+ABCD | 4 | 
+affected 0
+--- select '[' || (case when 1 = 1 then 'AB' else 'ABCD' end) || ']' as x, char_length(case when 1 = 1 then 'AB' else 'ABCD' end) as n from rdb$database
+X:VARCHAR (6,,,False,,CONCATENATION,False,False)
+N:INTEGER (4,,,False,,CHAR_LENGTH,False,False)
+[AB  ] | 4 | 
+affected 0
+--- select '[' || (case when 1 = 0 then 'ABCD' end) || ']' as x from rdb$database
+X:VARCHAR (6,,,True,,CONCATENATION,False,False)
+NULL | 
+affected 0
+--- select '[' || coalesce(null, 'AB', 'ABCD') || ']' as x, char_length(coalesce('AB', 'ABCD')) as n from rdb$database
+X:VARCHAR (6,,,True,,CONCATENATION,False,False)
+N:INTEGER (4,,,False,,CHAR_LENGTH,False,False)
+[AB  ] | 4 | 
+affected 0
+--- select '[' || iif(1 = 1, 'AB', 'ABCD') || ']' as x, '[' || iif(1 = 1, '', ',') || ']' as y from rdb$database
+X:VARCHAR (6,,,False,,CONCATENATION,False,False)
+Y:VARCHAR (3,,,False,,CONCATENATION,False,False)
+[AB  ] | [ ] | 
+affected 0
+--- select '[' || (case 1 when 1 then 'AB' else 'ABCD' end) || ']' as x, '[' || decode(1, 1, 'AB', 'ABCD') || ']' as y from rdb$database
+X:VARCHAR (6,,,True,,CONCATENATION,False,False)
+Y:VARCHAR (6,,,True,,CONCATENATION,False,False)
+[AB] | [AB] | 
+affected 0
+--- select '[' || maxvalue('AB', 'A') || ']' as x, '[' || minvalue('ABCD', 'AB') || ']' as y from rdb$database
+X:VARCHAR (4,,,False,,CONCATENATION,False,False)
+Y:VARCHAR (6,,,False,,CONCATENATION,False,False)
+ERROR 335544321 335544914 335545033 #1 #2 '' 22000
+arithmetic exception, numeric overflow, or string truncation
+string right truncation
+expected length 1, actual 2
+--- select '[' || cast('AB' as char(4)) || ']' as x from rdb$database
+X:VARCHAR (6,,,False,,CONCATENATION,False,False)
+[AB  ] | 
+affected 0
+--- select id, '[' || coalesce(s, 'XYZ') || ']' as x, '[' || (case when id = 1 then s else 'ABC' end) || ']' as y from w order by id
+ID:INTEGER (4,,,False,W,ID,True,False)
+X:VARCHAR (6,,,True,,CONCATENATION,False,False)
+Y:VARCHAR (6,,,True,,CONCATENATION,False,False)
+1 | [AB] | [AB] | 
+2 | [ABCD] | [ABC] | 
+3 | [XYZ] | [ABC] | 
+affected 0
+--- select id, '[' || lag(s, 1, 'Z') over (order by id) || ']' as x from w order by id
+ID:INTEGER (4,,,False,W,ID,True,False)
+X:VARCHAR (6,,,True,,CONCATENATION,False,False)
+1 | [Z] | 
+2 | [AB] | 
+3 | [ABCD] | 
+affected 0
+--- insert into t (id, v, c) select 1, case when 1 = 1 then 'AB' else 'ABCD' end, 'X' from rdb$database
+affected 1
+--- insert into t (id, v, c) select 2, coalesce(null, 'AB', 'ABCD'), iif(1 = 0, 'ABCDEFG', 'X') from rdb$database
+affected 1
+--- insert into t (id, v, c) select 3, x, x from (select 'AB' as x from rdb$database union all select 'ABCDEFGH' from rdb$database) where x = 'AB'
+affected 1
+--- select id, '[' || v || ']' as v, char_length(v) as n, '[' || c || ']' as c from t order by id
+ID:INTEGER (4,,,False,T,ID,True,False)
+V:VARCHAR (22,,,True,,CONCATENATION,False,False)
+N:INTEGER (4,,,True,,CHAR_LENGTH,False,False)
+C:VARCHAR (8,,,True,,CONCATENATION,False,False)
+1 | [AB  ] | 4 | [X     ] | 
+2 | [AB  ] | 4 | [X     ] | 
+3 | [AB      ] | 8 | [AB    ] | 
+affected 0
+--- select '[' || x || ']' as b from (select 'AB' as x from rdb$database union all select 'ABCD' from rdb$database) where x = 'AB  '
+B:VARCHAR (6,,,False,,CONCATENATION,False,False)
+[AB  ] | 
+affected 0

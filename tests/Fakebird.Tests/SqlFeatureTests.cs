@@ -214,7 +214,7 @@ public class SqlFeatureTests(ServerFixture fx)
             when not matched then insert (id, name) values (s.id, s.name)
             """);
         Assert.Equal("Merged", Scalar(cn, "select name from dept where id = 4"));
-        Assert.Equal("Fresh", Scalar(cn, "select name from dept where id = 5"));
+        Assert.Equal("Fresh ", Scalar(cn, "select name from dept where id = 5")); // the union's CHAR(6), padded
         // cascade delete
         Assert.Equal(1, Exec(cn, "delete from dept where id = 2"));
         Assert.Equal(0L, Scalar(cn, "select count(*) from emp where dept_id = 2"));
