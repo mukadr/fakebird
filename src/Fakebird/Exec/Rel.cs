@@ -79,7 +79,7 @@ public sealed class TableScanRel : RelNode
 
     public override RowCursor Open(Ctx c)
     {
-        if (Table.Virtual != null) return new ListCursor(c, Stream, c.Db.VirtualRows(Table), Filter);
+        if (Table.Virtual != null) return new ListCursor(c, Stream, c.Db.VirtualRows(Table, c.Tx), Filter);
         return new Cursor(this, c);
     }
 
@@ -230,7 +230,7 @@ public sealed class SystemLookupRel : RelNode
             if (v.IsNull) return EmptyCursor.Instance;
             vals[i] = Coercion.ToType(v, _keyTypes[i]);
         }
-        var rows = c.Db.VirtualRows(Table);
+        var rows = c.Db.VirtualRows(Table, c.Tx);
         var map = Maps.GetOrCreateValue(rows).GetOrAdd(_mapName, _ => Build(rows));
         return map.TryGetValue(new IndexKey(vals, _collations), out var found) ? new ListCursor(c, Stream, found, Filter) : EmptyCursor.Instance;
     }

@@ -106,6 +106,34 @@ public class CancelTests(ServerFixture fx)
     }
 
     [Fact]
+    public async Task CancellationTokenStopsACountOverCrossJoinsOfASystemTable()
+    {
+        // every column has its own RDB$FIELDS row: 630 of them, 630^4 combinations to count
+        await using var cn = fx.NewDatabase(Schema + "create table wide (" + string.Join(", ", Enumerable.Range(1, 400).Select(i => $"c{i} integer")) + ");");
+        await using var tx = await cn.BeginTransactionAsync(new FbTransactionOptions
+        {
+            TransactionBehavior = FbTransactionBehavior.Read | FbTransactionBehavior.ReadCommitted | FbTransactionBehavior.NoWait | FbTransactionBehavior.RecVersion,
+        });
+        await using var cmd = new FbCommand(
+            "select count(*) as marca_cross from rdb$fields a cross join rdb$fields b cross join rdb$fields c cross join rdb$fields d", cn, tx);
+        using var cts = new CancellationTokenSource(300);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+        {
+            await using var reader = await cmd.ExecuteReaderAsync(cts.Token);
+            await reader.ReadAsync(cts.Token);
+        }).WaitAsync(Limit);
+
+        // the statement is no longer running on the server, and the connection goes on
+        await using var watcher = new FbConnection(cn.ConnectionString + ";Pooling=false");
+        await watcher.OpenAsync();
+        await using var running = new FbCommand(
+            "select count(*) from mon$statements where mon$state = 1 and mon$sql_text containing 'MARCA_CROSS' and mon$attachment_id <> current_connection", watcher);
+        Assert.Equal(0, Convert.ToInt32(await running.ExecuteScalarAsync()));
+        await using var next = new FbCommand("select count(*) from u", cn, tx);
+        Assert.Equal(10L, await next.ExecuteScalarAsync().WaitAsync(Limit));
+    }
+
+    [Fact]
     public async Task ACancelWithNothingRunningIsIgnored()
     {
         await using var cn = fx.NewDatabase(Schema);

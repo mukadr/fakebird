@@ -181,6 +181,11 @@ checked against a real Firebird 5 by the corpus (see "Checking against a real Fi
   others. Their queries, commits and new attachments are answered at once, two long statements take turns,
   and the running statement still reads the data committed when it started (READ CONSISTENCY), whatever the
   others commit meanwhile. `ConcurrencyTests` holds the cases, measured on Firebird 5.0.4.
+* **MON$STATEMENTS** lists the statements the clients prepared, with their attachment, text and state: running
+  while they execute (the one reading MON$STATEMENTS included), stalled while a cursor waits for the client to
+  fetch more (with its transaction and start time), idle otherwise; a freed statement or an ended attachment
+  is gone. Like Firebird, a transaction sees the snapshot of its first read of a MON$ table until it ends.
+  `MonitoringTests` holds the cases, measured on Firebird 5.0.4. The other MON$ tables are not there yet.
 * **Errors** carry Firebird's status vectors: the same GDS codes and arguments (unique/FK/check/not-null
   violations, string truncation, conversion errors, update conflicts, user exceptions, "unsuccessful
   metadata update / CREATE TABLE T failed / ..."), `At line L, column C` positions, and PSQL stack
@@ -308,6 +313,10 @@ the services API (backup/restore), external tables/functions, WHERE CURRENT OF, 
   16384 rows read or PSQL loop iterations (the points where it notices a cancel), so they wait a fraction of
   a millisecond of its work, not for its end. A statement that runs long between those points (a big sort,
   say) still holds them up.
+* MON$STATEMENTS lists only statements prepared over the wire (not the in-process `RunScript` and the like),
+  and leaves MON$STAT_ID, MON$EXPLAINED_PLAN, MON$STATEMENT_TIMER and MON$COMPILED_STATEMENT_ID null. A cursor
+  is stalled until the client fetches its last row; Firebird's server reads a few rows ahead of the client, so
+  there a small result whose rows it has all read already is idle.
 * DDL fails with `object ... is in use` while a statement of another connection runs, whatever objects the
   statement uses; Firebird 5 refuses only DDL on an object the statement uses (`object TABLE "T" is in use`).
 * Connections talk UTF8 (`Charset=UTF8`) or NONE; other connection character sets are refused. A NONE

@@ -48,6 +48,36 @@ internal sealed class Connection
         public Transaction? Tx;
         /// <summary>Error of an open cursor: Firebird reports execution errors of a SELECT on fetch.</summary>
         public FbError? FetchError;
+        /// <summary>Its MON$STATEMENTS entry while it is prepared (of the attachment it was prepared or run in).</summary>
+        public MonitoredStatement? Mon;
+    }
+
+    /// <summary>The MON$STATEMENTS entry of a prepared statement, for the current attachment. Under the database lock.</summary>
+    MonitoredStatement Monitored(StmtHandle s, string sql)
+    {
+        if (s.Mon == null || s.Mon.Att != _att)
+        {
+            Unmonitor(s);
+            s.Mon = new MonitoredStatement(_att!, sql);
+            _att!.Db.Statements.Add(s.Mon);
+        }
+        s.Mon.Sql = sql;
+        return s.Mon;
+    }
+
+    /// <summary>Drops a statement from MON$STATEMENTS (freed, or prepared again without success). Under the database lock.</summary>
+    static void Unmonitor(StmtHandle s)
+    {
+        if (s.Mon == null) return;
+        s.Mon.Att.Db.Statements.Remove(s.Mon);
+        s.Mon = null;
+    }
+
+    /// <summary>The statement's cursor is closed or fetched to its end: it is idle in MON$STATEMENTS.</summary>
+    static void Idle(StmtHandle s)
+    {
+        if (s.Mon == null) return;
+        using (s.Mon.Att.Db.Lock()) s.Mon.Finish();
     }
 
     sealed class BlobHandle
@@ -624,7 +654,19 @@ internal sealed class Connection
             Prepared p;
             try
             {
-                using (db.Lock()) p = Executor.Prepare(db, sql);
+                using (db.Lock())
+                {
+                    try
+                    {
+                        p = Executor.Prepare(db, sql);
+                    }
+                    catch
+                    {
+                        Unmonitor(s);
+                        throw;
+                    }
+                    Monitored(s, sql).Finish();
+                }
             }
             catch (FbError e) when (_server.Logging)
             {
@@ -817,25 +859,36 @@ internal sealed class Connection
                     s.Rows = null;
                     s.Open = false;
                     s.FetchError = null;
-                    if (!execute2 && p.StmtType is Isc.stmt_select or Isc.stmt_select_for_upd)
+                    // MON$STATEMENTS: running while it executes, then stalled while its cursor waits for the fetches
+                    var mon = Monitored(s, s.Sql ?? "");
+                    mon.Run(tx);
+                    try
                     {
-                        try { result = Executor.Run(p, tx, pars); }
-                        // a DML RETURNING cursor runs its statement at execute; a query's errors wait for the fetch
-                        catch (FbError e) when (!e.AtExecute && !p.ReturningCursor)
+                        if (!execute2 && p.StmtType is Isc.stmt_select or Isc.stmt_select_for_upd)
                         {
-                            if (_server.Logging) _server.Log($"[fakebird] execute failed: {e.Message.ReplaceLineEndings(" | ")}\n{s.Sql}");
-                            s.FetchError = e;
-                            result = new ExecResult { Rows = [] };
+                            try { result = Executor.Run(p, tx, pars); }
+                            // a DML RETURNING cursor runs its statement at execute; a query's errors wait for the fetch
+                            catch (FbError e) when (!e.AtExecute && !p.ReturningCursor)
+                            {
+                                if (_server.Logging) _server.Log($"[fakebird] execute failed: {e.Message.ReplaceLineEndings(" | ")}\n{s.Sql}");
+                                s.FetchError = e;
+                                result = new ExecResult { Rows = [] };
+                            }
+                        }
+                        else result = Executor.Run(p, tx, pars);
+                        s.Last = result;
+                        s.Tx = tx;
+                        if (p.StmtType is Isc.stmt_select or Isc.stmt_select_for_upd)
+                        {
+                            s.Rows = result.Rows ?? [];
+                            s.Pos = 0;
+                            s.Open = true;
                         }
                     }
-                    else result = Executor.Run(p, tx, pars);
-                    s.Last = result;
-                    s.Tx = tx;
-                    if (p.StmtType is Isc.stmt_select or Isc.stmt_select_for_upd)
+                    finally
                     {
-                        s.Rows = result.Rows ?? [];
-                        s.Pos = 0;
-                        s.Open = true;
+                        if (s.Open) mon.Stall();
+                        else mon.Finish();
                     }
                     if (!tx.Active) _txs.Remove(txh);
                 }
@@ -923,6 +976,7 @@ internal sealed class Connection
         {
             s.FetchError = null;
             s.Open = false;
+            Idle(s);
             Error(fe);
             return;
         }
@@ -942,6 +996,7 @@ internal sealed class Connection
                 // client drop the whole batch
                 s.Pos = s.Rows.Count;
                 s.Open = false;
+                Idle(s);
                 Error(e);
                 return;
             }
@@ -955,6 +1010,7 @@ internal sealed class Connection
         _xdr.WriteInt32(Op.FetchResponse);
         if (s.Pos >= s.Rows.Count && s.FetchError == null)
         {
+            Idle(s); // the request ends with its last row
             _xdr.WriteInt32(100);
             _xdr.WriteInt32(0);
         }
@@ -982,6 +1038,12 @@ internal sealed class Connection
                 }
                 s.Open = false;
                 s.Rows = null;
+                if (s.Mon != null)
+                    using (s.Mon.Att.Db.Lock())
+                    {
+                        if (option is Isc.DSQL_drop or Isc.DSQL_unprepare) Unmonitor(s);
+                        else s.Mon.Finish();
+                    }
             }
             Response(option == Isc.DSQL_drop ? 0 : h);
         });

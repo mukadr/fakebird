@@ -28,6 +28,9 @@ public sealed partial class Database
     internal long CommitSeq;
     internal readonly List<Transaction> ActiveTransactions = new();
     internal int NextAttachmentId = 1;
+    /// <summary>The statements clients prepared over the wire, for MON$STATEMENTS.</summary>
+    internal readonly HashSet<MonitoredStatement> Statements = new();
+    internal long NextStatementId = 1;
     /// <summary>System name generators (Firebird's RDB$CONSTRAINT_NAME, RDB$INDEX_NAME, RDB$GENERATOR_NAME).</summary>
     internal int ConstraintNameCounter, IndexNameCounter, GeneratorNameCounter, CheckTriggerCounter;
     internal int ExceptionCounter;
@@ -311,7 +314,11 @@ public sealed partial class Database
         d.ExceptionCounter = ExceptionCounter;
     }
 
-    internal List<Value[]> VirtualRows(Table t) => _virtualRows.GetOrAdd(t.Name, (_, db) => t.Virtual!(db), this);
+    /// <summary>
+    /// The rows of a system table: RDB$ rows cached per catalog, MON$ rows from the transaction's monitoring snapshot.
+    /// </summary>
+    internal List<Value[]> VirtualRows(Table t, Transaction tx)
+        => t.Monitor != null ? tx.MonitoringRows(t) : _virtualRows.GetOrAdd(t.Name, (_, db) => t.Virtual!(db), this);
 
     /// <summary>
     /// Gives the database its own copy of the definitions it still shares with its snapshot, and its own (empty)
@@ -508,6 +515,7 @@ public sealed class Attachment
         foreach (var tx in Transactions.ToArray())
             if (tx.Active) tx.Rollback();
         Transactions.Clear();
+        Db.Statements.RemoveWhere(s => s.Att == this);
         foreach (var t in Db.Tables.Values)
         {
             if (!t.IsGtt) continue;
@@ -549,6 +557,22 @@ public sealed class Transaction
     internal HashSet<Table>? GttTouched;
     /// <summary>NO ACTION foreign key checks deferred to the end of the current top-level statement.</summary>
     internal List<(Exec.RefInfo Ref, Value[] OldParent)>? DeferredRefChecks;
+    /// <summary>
+    /// The monitoring snapshot: like Firebird, the first read of a MON$ table takes the rows of all of them, and the
+    /// transaction sees those until it ends.
+    /// </summary>
+    Dictionary<Table, List<Value[]>>? _monitoring;
+
+    internal List<Value[]> MonitoringRows(Table t)
+    {
+        if (_monitoring == null)
+        {
+            _monitoring = new();
+            foreach (var m in Db.Tables.Values)
+                if (m.Monitor != null) _monitoring[m] = m.Monitor(this);
+        }
+        return _monitoring.TryGetValue(t, out var rows) ? rows : t.Monitor!(this);
+    }
 
     internal Transaction(Attachment att, bool snapshot, bool readOnly, bool wait)
     {

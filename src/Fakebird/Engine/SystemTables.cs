@@ -25,6 +25,35 @@ internal static class SystemTables
         db.Tables[name] = t;
     }
 
+    /// <summary>A monitoring table: every column of Firebird's definition, rows from the transaction's snapshot.</summary>
+    static void AddMonitoring(Database db, string name, Func<Transaction, List<Value[]>> rows)
+    {
+        var t = new Table { Name = name, IsSystem = true, Virtual = _ => [], Monitor = rows };
+        foreach (var d in SystemSchema.Relations[name])
+            t.Columns.Add(new Column { Name = d.Name, Type = d.Type, NotNull = !d.Nullable });
+        t.RebuildColumnIndex();
+        db.Tables[name] = t;
+    }
+
+    /// <summary>
+    /// MON$STATEMENTS: the statements clients prepared over the wire (in-process scripts are not listed). A running or
+    /// stalled one gives its transaction and when it started, in the reader's session time zone.
+    /// </summary>
+    static List<Value[]> Statements(Transaction reader)
+    {
+        var rows = new List<Value[]>();
+        foreach (var s in reader.Db.Statements.OrderBy(s => s.Id))
+        {
+            var active = s.State != MonitoredStatement.Idle;
+            rows.Add([
+                I(s.Id), I(s.Att.Id), active ? I(s.Tx!.Id) : Value.Null, I(s.State),
+                active ? Value.Timestamp(TimeZones.ToLocal(s.Started, reader.Att.SessionTimeZone)) : Value.Null,
+                S(s.Sql), Value.Null, Value.Null, I(0), Value.Null, Value.Null,
+            ]);
+        }
+        return rows;
+    }
+
     static Value S(string? s) => s == null ? Value.Null : Value.Str(s);
     static Value N(string? s, int len = 63) => s == null ? Value.Null : Value.Str(s.PadRight(len));
     static Value I(long v) => Value.Int(v);
@@ -363,6 +392,8 @@ internal static class SystemTables
         // Firebird's built-in time zone regions, in id order from 65535 down
         Add(db, "RDB$TIME_ZONES", [("RDB$TIME_ZONE_ID", Int), ("RDB$TIME_ZONE_NAME", Name)],
             _ => TimeZones.Regions().Select(z => new[] { I(z.Id), N(z.Name) }).ToList());
+
+        AddMonitoring(db, "MON$STATEMENTS", Statements);
     }
 
     static string FieldSource(string table, Column c, int i) => c.Domain ?? $"RDB${table}_{i}";

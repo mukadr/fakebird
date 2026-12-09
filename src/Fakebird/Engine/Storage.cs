@@ -251,6 +251,11 @@ public sealed class Table
     internal Compile.TableSourceCols SourceCols = new();
     /// <summary>For virtual (system) tables: produces rows on demand.</summary>
     public Func<Database, List<Value[]>>? Virtual;
+    /// <summary>
+    /// For monitoring (MON$) tables, which are also <see cref="Virtual"/>: the rows of the transaction's monitoring
+    /// snapshot, taken at its first read of a MON$ table (<see cref="Transaction.MonitoringRows"/>).
+    /// </summary>
+    internal Func<Transaction, List<Value[]>>? Monitor;
 
     public string? PrimaryKey;
     public List<string> Uniques = new();
@@ -275,7 +280,7 @@ public sealed class Table
     {
         var t = new Table
         {
-            Name = Name, IsSystem = IsSystem, IsGtt = IsGtt, GttPreserveRows = GttPreserveRows, Virtual = Virtual, Description = Description,
+            Name = Name, IsSystem = IsSystem, IsGtt = IsGtt, GttPreserveRows = GttPreserveRows, Virtual = Virtual, Monitor = Monitor, Description = Description,
             PrimaryKey = PrimaryKey, Uniques = [.. Uniques], ForeignKeys = [.. ForeignKeys], Checks = [.. Checks],
             Indexes = [.. Indexes], ReferencedBy = [.. ReferencedBy], Triggers = [.. Triggers],
         };
